@@ -1,0 +1,73 @@
+services:
+  db:
+    # Smaller than timescaledb-ha (~2GB); same Timescale extension for local dev.
+    image: timescale/timescaledb:latest-pg16
+    container_name: tsdb
+    environment:
+      - POSTGRES_DB=metrics
+      - POSTGRES_USER=metrics_user
+      - POSTGRES_PASSWORD=metrics_pass
+    ports:
+      - "5432:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      # Init runs scripts in name order; mount only schema + procedures (queries.sql is examples only).
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/00_schema.sql:ro
+      - ./sql/procedures.sql:/docker-entrypoint-initdb.d/01_procedures.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U metrics_user -d metrics"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: .
+      dockerfile: ./docker/app.Dockerfile
+    container_name: api
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - APP_HOST=0.0.0.0
+      - APP_PORT=8000
+      - APP_WORKERS=2
+      - LOG_LEVEL=info
+      - POSTGRES_HOST=db
+      - POSTGRES_PORT=5432
+      - POSTGRES_DB=metrics
+      - POSTGRES_USER=metrics_user
+      - POSTGRES_PASSWORD=metrics_pass
+      - POSTGRES_POOL_MIN=5
+      - POSTGRES_POOL_MAX=20
+      - ENABLE_REDIS_CACHE=false
+      - PROMETHEUS_PORT=9000
+    ports:
+      - "8000:8000"
+      - "9000:9000"
+
+  redis:
+    image: redis:7.2-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    deploy:
+      replicas: 1
+
+  grafana:
+    image: grafana/grafana-oss:10.4.3
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    depends_on:
+      - db
+
+volumes:
+  db_data:
+

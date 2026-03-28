@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rt-timeseries-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: rt-timeseries-api
+  template:
+    metadata:
+      labels:
+        app: rt-timeseries-api
+    spec:
+      containers:
+        - name: api
+          image: rt-timeseries-api:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          env:
+            - name: APP_HOST
+              value: "0.0.0.0"
+            - name: APP_PORT
+              value: "8000"
+            - name: POSTGRES_HOST
+              value: "rt-timeseries-db"
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_DB
+              value: "metrics"
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: rt-timeseries-secrets
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: rt-timeseries-secrets
+                  key: POSTGRES_PASSWORD
+            - name: POSTGRES_POOL_MIN
+              value: "5"
+            - name: POSTGRES_POOL_MAX
+              value: "20"
+            - name: ENABLE_REDIS_CACHE
+              value: "false"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rt-timeseries-api
+spec:
+  selector:
+    app: rt-timeseries-api
+  ports:
+    - port: 80
+      targetPort: 8000
+      protocol: TCP
+      name: http
+  type: ClusterIP
+

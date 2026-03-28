@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: rt-timeseries-secrets
+type: Opaque
+stringData:
+  POSTGRES_USER: metrics_user
+  POSTGRES_PASSWORD: metrics_pass
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rt-timeseries-db
+spec:
+  serviceName: rt-timeseries-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rt-timeseries-db
+  template:
+    metadata:
+      labels:
+        app: rt-timeseries-db
+    spec:
+      containers:
+        - name: db
+          image: timescale/timescaledb:latest-pg16
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: metrics
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: rt-timeseries-secrets
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: rt-timeseries-secrets
+                  key: POSTGRES_PASSWORD
+          volumeMounts:
+            - name: db-data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: init-sql
+          configMap:
+            name: rt-timeseries-sql
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rt-timeseries-db
+spec:
+  selector:
+    app: rt-timeseries-db
+  ports:
+    - port: 5432
+      targetPort: 5432
+      protocol: TCP
+      name: postgres
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rt-timeseries-sql
+data:
+  schema.sql: |
+    CREATE EXTENSION IF NOT EXISTS timescaledb;
+    CREATE TABLE IF NOT EXISTS metrics (
+      time timestamptz NOT NULL,
+      device_id text NOT NULL,
+      metric_value double precision NOT NULL,
+      metadata jsonb NULL DEFAULT '{}'::jsonb
+    );
+    CREATE TABLE IF NOT EXISTS devices (
+      device_id text PRIMARY KEY,
+      location text,
+      model text,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    SELECT create_hypertable('metrics', 'time', if_not_exists => TRUE, migrate_data => TRUE);
+    CREATE INDEX IF NOT EXISTS idx_metrics_device_time_desc ON metrics (device_id, time DESC);
+    CREATE INDEX IF NOT EXISTS idx_metrics_time ON metrics (time DESC);
+    CREATE INDEX IF NOT EXISTS idx_metrics_metadata_gin ON metrics USING GIN (metadata);
+    ALTER TABLE metrics SET (timescaledb.compress, timescaledb.compress_segmentby = 'device_id', timescaledb.compress_orderby = 'time DESC');
+    SELECT add_compression_policy('metrics', INTERVAL '7 days', if_not_exists => TRUE);
+    SELECT add_retention_policy('metrics', INTERVAL '90 days', if_not_exists => TRUE);
+    CREATE MATERIALIZED VIEW IF NOT EXISTS metrics_1m
+    WITH (timescaledb.continuous) AS
+    SELECT time_bucket(INTERVAL '1 minute', time) AS bucket, device_id,
+           avg(metric_value) AS avg_value, min(metric_value) AS min_value,
+           max(metric_value) AS max_value, count(*) AS num_points
+    FROM metrics GROUP BY bucket, device_id;
+    SELECT add_continuous_aggregate_policy('metrics_1m',
+      start_offset => INTERVAL '2 hours',
+      end_offset => INTERVAL '1 minute',
+      schedule_interval => INTERVAL '1 minute',
+      if_not_exists => TRUE);
+
